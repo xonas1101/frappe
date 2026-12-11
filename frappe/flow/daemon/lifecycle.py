@@ -243,7 +243,7 @@ def _prepare() -> tuple[list[str], dict[str, str]]:
 	if not _flow_bin().exists():
 		raise RuntimeError("flow server is missing from the bench environment; reinstall the Flow app")
 	# systemd holds the socket of a daemon it starts on demand, so the check would wait on itself
-	if "LISTEN_FDS" not in os.environ and healthy():
+	if "LISTEN_FDS" not in os.environ and _answers_here():
 		raise RuntimeError(f"a flow server already answers on {where()}; stop it by hand")
 	runtime_dir().mkdir(parents=True, exist_ok=True)
 	env = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
@@ -342,8 +342,20 @@ def flow_sites() -> list[str]:
 
 
 def healthy() -> bool:
+	return _answers(connect())
+
+
+def _answers_here() -> bool:
+	"""Whether a daemon answers where this host would listen. flow_server_address may be a
+	Service that reaches another pod, such as the old one during a rolling update."""
+	if address := server_address():
+		return _answers(DaemonClient(None, base_url=f"http://127.0.0.1:{urlsplit(address).port}"))
+	return healthy()
+
+
+def _answers(client: DaemonClient) -> bool:
 	try:
-		with connect() as client:
+		with client:
 			client.healthz()
 	except DaemonError:
 		return False

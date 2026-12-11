@@ -167,7 +167,8 @@ class TestDaemonLifecycle(UnitTestCase):
 		bench = frappe._dict(flow_server_address="http://flow-server:8765")
 		with (
 			patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True),
-			patch.object(lifecycle, "healthy", side_effect=[False, True]),
+			patch.object(lifecycle, "_answers_here", return_value=False),
+			patch.object(lifecycle, "healthy", return_value=True),
 			patch.object(subprocess, "Popen", return_value=FakeProcess()) as popen,
 			patch.object(frappe, "get_common_site_config", return_value=bench),
 		):
@@ -180,6 +181,24 @@ class TestDaemonLifecycle(UnitTestCase):
 		self.assertNotIn("--uds", command)
 		self.assertEqual(str(client._http.base_url), "http://flow-server:8765")
 		self.assertEqual(where, "http://flow-server:8765")
+
+	def test_a_daemon_behind_flow_server_address_does_not_block_a_new_pod(self):
+		# during a rolling update the Service still reaches the old pod; only this pod's port counts
+		bench = frappe._dict(flow_server_address="http://flow-server:8765")
+		probed = []
+
+		def healthz(client):
+			probed.append(str(client._http.base_url))
+			if client._http.base_url.host != "flow-server":
+				raise lifecycle.DaemonError(None, "nothing listens here")
+
+		with (
+			patch.object(lifecycle, "healthy", side_effect=AssertionError("asked the Service")),
+			patch.object(lifecycle.DaemonClient, "healthz", healthz),
+			patch.object(frappe, "get_common_site_config", return_value=bench),
+		):
+			self.assertFalse(lifecycle._answers_here())
+		self.assertEqual(probed, ["http://127.0.0.1:8765"])
 
 	def test_without_flow_server_address_the_daemon_stays_on_its_socket(self):
 		with patch.object(frappe, "get_common_site_config", return_value=frappe._dict()):
